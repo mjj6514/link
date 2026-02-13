@@ -1,2 +1,252 @@
-<a href="https://www.youtube.com" class="btn">youtube</a>
-<a href="https://www.instagram.com/" class="btn">instagram</a>
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Web-only Link Opener (iOS)</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; padding: 20px; }
+    h1 { font-size: 18px; margin: 0 0 12px; }
+    p { margin: 8px 0; line-height: 1.4; opacity: 0.9; }
+    .card { border: 1px solid rgba(127,127,127,.25); border-radius: 14px; padding: 14px; margin: 12px 0; }
+    label { display: block; font-size: 13px; opacity: 0.85; margin: 10px 0 6px; }
+    input[type="url"] { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(127,127,127,.35); background: transparent; }
+    .row { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    button, a.btn {
+      appearance: none; border: 1px solid rgba(127,127,127,.35); background: transparent;
+      padding: 10px 12px; border-radius: 12px; cursor: pointer; text-decoration: none; color: inherit;
+    }
+    button.primary { border-color: rgba(0,120,255,.6); }
+    small { opacity: 0.75; }
+
+    /* Overlay viewer */
+    .overlay {
+      position: fixed; inset: 0; display: none; z-index: 9999;
+      background: rgba(0,0,0,.55);
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .panel {
+      position: absolute; inset: 10px;
+      background: Canvas; color: CanvasText;
+      border-radius: 16px; overflow: hidden; border: 1px solid rgba(127,127,127,.25);
+      display: flex; flex-direction: column;
+    }
+    .topbar {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px; border-bottom: 1px solid rgba(127,127,127,.2);
+    }
+    .topbar .url { font-size: 12px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    iframe {
+      border: 0; width: 100%; flex: 1;
+      background: #fff;
+    }
+    .warn {
+      font-size: 12px; opacity: 0.8;
+      margin-top: 6px;
+    }
+    ul { margin: 8px 0 0; padding-left: 18px; }
+    li { margin: 6px 0; }
+    a { word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>iOS에서 “앱으로 안 열고” 웹으로 열기 (index.html 단일 파일)</h1>
+
+  <div class="card">
+    <p>
+      아래 링크(유튜브/인스타 등)를 눌렀을 때, 가능한 한 <b>웹페이지로</b> 열도록 시도하는 페이지야.
+      <br><small>※ iOS의 “유니버설 링크(Universal Links)”는 시스템 설정/앱 상태에 따라 앱으로 열릴 수도 있어서 100% 강제는 불가능해.</small>
+    </p>
+
+    <label for="u">URL 붙여넣기</label>
+    <input id="u" type="url" placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ" />
+
+    <div class="row">
+      <button class="primary" id="openWeb">웹으로 열기</button>
+      <button id="openInViewer">페이지 안(뷰어)에서 열기</button>
+      <a class="btn" href="#" id="makeLink">아래에 링크 추가</a>
+    </div>
+
+    <p class="warn">
+      팁:
+      <ul>
+        <li><b>YouTube</b>는 내부 뷰어로 열 때 <code>/embed/VIDEO_ID</code>로 변환해서 앱 전환을 줄여.</li>
+        <li><b>Instagram</b>은 보안 정책 때문에 iframe(내부 뷰어)로 막히는 경우가 많아서, 보통 “웹으로 열기(새 탭/현재 탭)”로 여는 게 더 잘 돼.</li>
+      </ul>
+    </p>
+  </div>
+
+  <div class="card">
+    <p><b>테스트 링크</b> (클릭해봐)</p>
+    <ul id="links">
+      <li>
+        <a data-webonly href="https://www.youtube.com/watch?v=jNQXAC9IVRw">YouTube 예시</a>
+      </li>
+      <li>
+        <a data-webonly href="https://www.instagram.com/instagram/">Instagram 예시</a>
+      </li>
+    </ul>
+  </div>
+
+  <!-- Overlay viewer -->
+  <div class="overlay" id="overlay" aria-hidden="true">
+    <div class="panel">
+      <div class="topbar">
+        <button id="closeViewer">닫기</button>
+        <div class="url" id="viewerUrl">-</div>
+        <button id="openNewTab">새 탭</button>
+      </div>
+      <iframe id="viewerFrame" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer"></iframe>
+    </div>
+  </div>
+
+  <script>
+    // -------- Utilities --------
+    function safeUrl(raw) {
+      try {
+        const u = new URL(raw.trim());
+        if (!/^https?:$/.test(u.protocol)) return null;
+        return u;
+      } catch {
+        return null;
+      }
+    }
+
+    // Try to reduce app-opening on YouTube by using the embed URL in the in-page viewer.
+    function toViewerFriendlyUrl(urlObj) {
+      const host = urlObj.hostname.replace(/^www\./, "");
+      const href = urlObj.href;
+
+      // YouTube: convert watch?v=ID or youtu.be/ID to /embed/ID
+      if (host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be") {
+        let id = null;
+
+        if (host === "youtu.be") {
+          id = urlObj.pathname.split("/").filter(Boolean)[0] || null;
+        } else if (urlObj.pathname === "/watch") {
+          id = urlObj.searchParams.get("v");
+        } else if (urlObj.pathname.startsWith("/shorts/")) {
+          id = urlObj.pathname.split("/")[2] || null;
+        } else if (urlObj.pathname.startsWith("/embed/")) {
+          id = urlObj.pathname.split("/")[2] || null;
+        }
+
+        if (id) {
+          const embed = new URL("https://www.youtube.com/embed/" + encodeURIComponent(id));
+          // Keep a couple of safe params
+          const t = urlObj.searchParams.get("t");
+          if (t) embed.searchParams.set("start", String(parseInt(t, 10) || 0));
+          embed.searchParams.set("playsinline", "1"); // iOS에서 전체화면/앱전환을 줄이는 데 도움될 때가 있음
+          return embed.href;
+        }
+      }
+
+      // Default: just return original
+      return href;
+    }
+
+    // Open in normal browsing context (still not 100% guaranteed vs iOS universal links)
+    function openAsWeb(urlObj) {
+      // Use _blank + noopener to reduce weird handoff; iOS may still open app depending on settings.
+      const a = document.createElement("a");
+      a.href = urlObj.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    // In-page viewer (overlay iframe)
+    const overlay = document.getElementById("overlay");
+    const frame = document.getElementById("viewerFrame");
+    const viewerUrlText = document.getElementById("viewerUrl");
+    let lastOpenedUrl = null;
+
+    function openInViewer(urlObj) {
+      const viewerUrl = toViewerFriendlyUrl(urlObj);
+      lastOpenedUrl = urlObj.href;
+
+      viewerUrlText.textContent = viewerUrl;
+      frame.src = viewerUrl;
+
+      overlay.style.display = "block";
+      overlay.setAttribute("aria-hidden", "false");
+      document.documentElement.style.overflow = "hidden";
+    }
+
+    function closeViewer() {
+      frame.src = "about:blank";
+      overlay.style.display = "none";
+      overlay.setAttribute("aria-hidden", "true");
+      document.documentElement.style.overflow = "";
+    }
+
+    // -------- Wire up UI --------
+    const input = document.getElementById("u");
+    document.getElementById("openWeb").addEventListener("click", () => {
+      const u = safeUrl(input.value);
+      if (!u) return alert("올바른 http/https URL을 넣어줘!");
+      openAsWeb(u);
+    });
+
+    document.getElementById("openInViewer").addEventListener("click", () => {
+      const u = safeUrl(input.value);
+      if (!u) return alert("올바른 http/https URL을 넣어줘!");
+      openInViewer(u);
+    });
+
+    document.getElementById("makeLink").addEventListener("click", (e) => {
+      e.preventDefault();
+      const u = safeUrl(input.value);
+      if (!u) return alert("올바른 http/https URL을 넣어줘!");
+
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = u.href;
+      a.textContent = u.href;
+      a.setAttribute("data-webonly", "");
+      li.appendChild(a);
+      document.getElementById("links").appendChild(li);
+      input.value = "";
+    });
+
+    // Intercept clicks on links marked with data-webonly
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest && e.target.closest("a[data-webonly]");
+      if (!a) return;
+
+      const u = safeUrl(a.getAttribute("href") || "");
+      if (!u) return;
+
+      // 기본은 "웹으로 열기"로 시도
+      e.preventDefault();
+
+      // 만약 Shift(키보드) 누르면 뷰어로 열기 (데스크탑 테스트용)
+      if (e.shiftKey) {
+        openInViewer(u);
+      } else {
+        openAsWeb(u);
+      }
+    });
+
+    // Viewer controls
+    document.getElementById("closeViewer").addEventListener("click", closeViewer);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) closeViewer();
+    });
+    document.getElementById("openNewTab").addEventListener("click", () => {
+      if (!lastOpenedUrl) return;
+      const u = safeUrl(lastOpenedUrl);
+      if (!u) return;
+      openAsWeb(u);
+    });
+
+    // ESC to close (desktop)
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && overlay.style.display === "block") closeViewer();
+    });
+  </script>
+</body>
+</html>
